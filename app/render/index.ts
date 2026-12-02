@@ -406,7 +406,14 @@ async function nightPDF() {
   // close-tab event
   window.api.removeAllListeners("close-tab");
   window.api.on("close-tab", async (_e: Event, _msg: string) => {
+    if (tabGroup.getTabs().length === 0) {
+      window.close();
+      return;
+    }
     const tab = tabGroup?.getActiveTab();
+    if (!tab) {
+      return;
+    }
     const webview = tab.webview as webviewTag;
     if (webview) {
       webview.focus();
