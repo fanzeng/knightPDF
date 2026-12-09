@@ -126,6 +126,10 @@ if (typeof generalSettings.MultiWindow !== "boolean") {
   generalSettings.MultiWindow = false;
   store.set("general", generalSettings);
 }
+if (typeof generalSettings.PreferOutline !== "boolean") {
+  generalSettings.PreferOutline = true;
+  store.set("general", generalSettings);
+}
 
 if (store.get("openedGroups").length === 0) {
   const legacyFiles = store.get("openedFiles");
@@ -141,6 +145,27 @@ function normalizeFilename(filename: string): string {
   return resolve(filename.replace(/^file:\/\//, ""));
 }
 
+function normalizeZoomLevel(zoomLevel: unknown): string | undefined {
+  if (typeof zoomLevel !== "string" || zoomLevel.length === 0) {
+    return undefined;
+  }
+  const presets = new Set([
+    "auto",
+    "page-actual",
+    "page-fit",
+    "page-height",
+    "page-width",
+  ]);
+  const numericZoom = Number(zoomLevel);
+  if (
+    presets.has(zoomLevel) ||
+    (Number.isFinite(numericZoom) && numericZoom > 0)
+  ) {
+    return zoomLevel;
+  }
+  return undefined;
+}
+
 function normalizeOpenedFiles(files: (OpenedFile | string)[]): OpenedFile[] {
   const normalized = new Map<string, OpenedFile>();
   for (const file of files) {
@@ -154,9 +179,12 @@ function normalizeOpenedFiles(files: (OpenedFile | string)[]): OpenedFile[] {
     } catch (error) {
       log.debug("Unable to inspect document path", error);
     }
+    const zoomLevel =
+      typeof file === "string" ? undefined : normalizeZoomLevel(file.zoomLevel);
     normalized.set(filename, {
       filename,
       pageNumber: typeof file === "string" ? 0 : file.pageNumber,
+      ...(zoomLevel ? { zoomLevel } : {}),
     });
   }
   return [...normalized.values()];
@@ -368,9 +396,15 @@ function reopenRecentlyClosedTab(id: string) {
     targetWin.webContents.send("file-open", [
       selectedTab.filename,
       selectedTab.pageNumber,
+      selectedTab.zoomLevel ?? "",
     ]);
   } else {
-    createWindow(selectedTab.filename, selectedTab.pageNumber);
+    createWindow(
+      selectedTab.filename,
+      selectedTab.pageNumber,
+      randomUUID(),
+      selectedTab.zoomLevel ?? null,
+    );
   }
   refreshRecentlyClosedMenus();
 }
@@ -388,6 +422,8 @@ function reopenRecentlyClosedWindow(id: string) {
   createWindow(
     selectedWindow.files.map((file) => file.filename),
     selectedWindow.files.map((file) => file.pageNumber),
+    randomUUID(),
+    selectedWindow.files.map((file) => file.zoomLevel ?? ""),
   );
   refreshRecentlyClosedMenus();
 }
@@ -488,6 +524,7 @@ function createWindow(
   filename: string | string[] | null = null,
   page: number | number[] | null = null,
   sessionId: string = randomUUID(),
+  zoomLevel: string | string[] | null = null,
 ) {
   //force dark theme irespective of os theme
   //useful for linux since we don't have a standardised way of detecting dark theme
@@ -523,14 +560,23 @@ function createWindow(
   windowSessionIds.set(win.webContents.id, sessionId);
   if (filename) {
     const filenames = Array.isArray(filename) ? filename : [filename];
-    const files = filenames.map((path, index) => ({
-      filename: normalizeFilename(path),
-      pageNumber: Array.isArray(page)
-        ? page[index] ?? 0
-        : typeof page === "number"
-          ? page
-          : 0,
-    }));
+    const files = filenames.map((path, index) => {
+      const restoredZoom = Array.isArray(zoomLevel)
+        ? zoomLevel[index]
+        : index === 0
+          ? zoomLevel
+          : null;
+      const normalizedZoom = normalizeZoomLevel(restoredZoom);
+      return {
+        filename: normalizeFilename(path),
+        pageNumber: Array.isArray(page)
+          ? page[index] ?? 0
+          : typeof page === "number"
+            ? page
+            : 0,
+        ...(normalizedZoom ? { zoomLevel: normalizedZoom } : {}),
+      };
+    });
     setOpenedGroupFiles(sessionId, files);
   }
 
@@ -598,8 +644,12 @@ function createWindow(
       win.webContents.openDevTools();
     }
     if (filename) {
-      if (page) {
-        win.webContents.send("file-open", [filename, page]);
+      if (page || zoomLevel) {
+        win.webContents.send("file-open", [
+          filename,
+          page ?? 0,
+          zoomLevel ?? "",
+        ]);
       } else {
         // biome-ignore lint: don't double wrap array
         filename = Array.isArray(filename) ? filename : [filename];
@@ -772,7 +822,7 @@ function createWindow(
             }
             destination.webContents.send(
               "file-open",
-              [[filename], [file.pageNumber]],
+              [[filename], [file.pageNumber], [file.zoomLevel ?? ""]],
               false,
               transferId,
             );
@@ -816,15 +866,27 @@ function createWindow(
       },
     );
     ipcMain.handle(
-      "ReceivePageNumber",
-      (event: IpcMainInvokeEvent, filename: string, pageNumber: number) => {
+      "ReceiveDocumentState",
+      (
+        event: IpcMainInvokeEvent,
+        filename: string,
+        pageNumber: number,
+        zoomLevel?: string,
+      ) => {
         const sessionId = windowSessionIds.get(event.sender.id);
         if (!sessionId) {
           return;
         }
         const normalizedFilename = normalizeFilename(filename);
+        const normalizedZoom = normalizeZoomLevel(zoomLevel);
         const files = getOpenedGroupFiles(sessionId).map((file) =>
-          file.filename === normalizedFilename ? { ...file, pageNumber } : file,
+          file.filename === normalizedFilename
+            ? {
+                ...file,
+                pageNumber,
+                ...(normalizedZoom ? { zoomLevel: normalizedZoom } : {}),
+              }
+            : file,
         );
         setOpenedGroupFiles(sessionId, files);
       },
@@ -845,6 +907,7 @@ function createWindow(
             Number.isFinite(file.pageNumber) && file.pageNumber > 0
               ? file.pageNumber
               : savedFile?.pageNumber ?? 0,
+          zoomLevel: normalizeZoomLevel(file.zoomLevel) ?? savedFile?.zoomLevel,
         });
       },
     );
@@ -1046,6 +1109,7 @@ app.whenReady().then(() => {
           group.files.map((file) => file.filename),
           group.files.map((file) => file.pageNumber),
           group.id,
+          group.files.map((file) => file.zoomLevel ?? ""),
         );
       }
     } else {

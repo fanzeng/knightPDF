@@ -4,6 +4,7 @@ import type { JSONSchema } from "json-schema-typed";
 type OpenedFile = {
   filename: string;
   pageNumber: number;
+  zoomLevel?: string;
 };
 
 type OpenedWindow = {
@@ -305,6 +306,9 @@ const nightpdf_schema: Schema<NightPDFSettings> = {
       DisplayThumbs: {
         type: "boolean",
       },
+      PreferOutline: {
+        type: "boolean",
+      },
       MultiWindow: {
         type: "boolean",
       },
@@ -376,6 +380,7 @@ function nightpdf_default_settings(version: string): NightPDFSettings {
     general: {
       MaximizeOnOpen: true,
       DisplayThumbs: true,
+      PreferOutline: true,
       MultiWindow: false,
     },
     keybinds: {

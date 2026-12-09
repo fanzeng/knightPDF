@@ -1,6 +1,6 @@
 import type { TabGroup, Tab } from "electron-tabs";
 import type { OpenedFile } from "./settings";
-import { setupTab, focusTab, savePageNumber } from "./private";
+import { setupTab, focusTab, saveDocumentState } from "./private";
 
 async function openFile(
   files: string | string[] | FileList,
@@ -20,9 +20,11 @@ async function openFile(
   extraBrightnessSliderElement: HTMLElement,
   hueSliderElement: HTMLElement,
   DisplayThumbs: boolean,
+  PreferOutline: boolean,
 
   page: number | number[] | null = null,
   debug = false,
+  zoomLevel: string | string[] | null = null,
 ) {
   const tabs = tabGroup?.getTabs();
   const openedFilesToPersist: OpenedFile[] = [];
@@ -65,11 +67,21 @@ async function openFile(
       pageArg = "";
     }
 
+    const zoomToRestore = Array.isArray(zoomLevel)
+      ? zoomLevel[i]
+      : i === 0
+        ? zoomLevel
+        : null;
+    if (zoomToRestore) {
+      pageArg = `${pageArg ? `${pageArg}&` : ""}zoom=${encodeURIComponent(zoomToRestore)}`;
+    }
+
     if (DisplayThumbs) {
+      const pageMode = PreferOutline ? "outline" : "thumbs";
       if (pageArg) {
-        pageArg = `${pageArg}&pagemode=thumbs`;
+        pageArg = `${pageArg}&pagemode=${pageMode}`;
       } else {
-        pageArg = "pagemode=thumbs";
+        pageArg = `pagemode=${pageMode}`;
       }
     }
 
@@ -77,6 +89,7 @@ async function openFile(
       openedFilesToPersist.push({
         filename: resolved_file,
         pageNumber,
+        ...(zoomToRestore ? { zoomLevel: zoomToRestore } : {}),
       });
       const entry = {
         title: `\u202A${title}\u202A`,
@@ -127,13 +140,14 @@ async function openFile(
         const tabFile = tabFilePath.get(tab);
         if (tabFile) {
           closedFileHistory.push(tabFile);
-          const pageNumber = await savePageNumber(
+          const state = await saveDocumentState(
             tab.webview as webviewTag,
             tabFile,
           );
           await window.api.RecordClosedTab({
             filename: tabFile,
-            pageNumber: pageNumber ?? 0,
+            pageNumber: state?.pageNumber ?? 0,
+            zoomLevel: state?.zoomLevel,
           });
           const openedFiles = await window.api.GetOpenedFiles();
           await window.api.SetOpenedFiles(

@@ -74,8 +74,17 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.send("pdf-window-ready");
   },
 
-  ReceivePageNumber: (filename: string, pageNumber: number) => {
-    return ipcRenderer.invoke("ReceivePageNumber", filename, pageNumber);
+  ReceiveDocumentState: (
+    filename: string,
+    pageNumber: number,
+    zoomLevel?: string,
+  ) => {
+    return ipcRenderer.invoke(
+      "ReceiveDocumentState",
+      filename,
+      pageNumber,
+      zoomLevel,
+    );
   },
 
   RecordClosedTab: (file: OpenedFile) => {

@@ -108,7 +108,8 @@ async function nightPDFSettings() {
       label.classList.add("setting-name");
       const settingLabels: Record<string, string> = {
         MaximizeOnOpen: "Maximize On Open",
-        DisplayThumbs: "Display PDF page thumbnails",
+        DisplayThumbs: "Show the PDF sidebar by default",
+        PreferOutline: "Prefer table of contents over thumbnails",
         MultiWindow: "Open new PDFs in new windows",
       };
       label.innerText = settingLabels[keys[key]] ?? keys[key];

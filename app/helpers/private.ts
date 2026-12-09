@@ -440,29 +440,39 @@ const getPageNumberFromHistory = (e: FocusEvent) => {
 };
 
 const updatePageNumber = (e: Event, filename: string) => {
-  return savePageNumber(e.target as webviewTag, filename);
+  return saveDocumentState(e.target as webviewTag, filename);
 };
 
-const savePageNumber = async (
+const saveDocumentState = async (
   webview: webviewTag,
   filename: string,
-): Promise<number | null> => {
+): Promise<{ pageNumber: number; zoomLevel?: string } | null> => {
   if (!webview) {
     return null;
   }
   try {
-    const page = await webview.executeJavaScript("window.pageNumber");
-    const pageNumber = Number.parseInt(String(page), 10);
+    const state = (await webview.executeJavaScript(`(() => {
+      const application = window.PDFViewerApplication;
+      return {
+        pageNumber: window.pageNumber ?? application?.page,
+        zoomLevel: application?.pdfViewer?.currentScaleValue,
+      };
+    })()`)) as { pageNumber?: unknown; zoomLevel?: unknown };
+    const pageNumber = Number.parseInt(String(state.pageNumber), 10);
+    const zoomLevel =
+      typeof state.zoomLevel === "string" && state.zoomLevel.length > 0
+        ? state.zoomLevel
+        : undefined;
     if (!Number.isFinite(pageNumber) || pageNumber <= 0) {
       return null;
     }
     if (filename.length > 0) {
-      await window.api.ReceivePageNumber(filename, pageNumber);
-      return pageNumber;
+      await window.api.ReceiveDocumentState(filename, pageNumber, zoomLevel);
+      return zoomLevel ? { pageNumber, zoomLevel } : { pageNumber };
     }
     return null;
   } catch (error) {
-    console.error("Error saving PDF page number:", error);
+    console.error("Error saving PDF document state:", error);
     return null;
   }
 };
@@ -471,7 +481,7 @@ export {
   setupSliders,
   setupTab,
   focusTab,
-  savePageNumber,
+  saveDocumentState,
   setActiveFilterPreset,
   updateCustomPreview,
 };

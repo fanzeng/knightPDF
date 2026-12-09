@@ -33,7 +33,7 @@ import type {
 } from "../helpers/settings";
 import {
   focusTab,
-  savePageNumber,
+  saveDocumentState,
   setActiveFilterPreset,
   updateCustomPreview,
   setupSliders,
@@ -55,7 +55,11 @@ declare global {
       ): Promise<boolean>;
       tabTransferReady(transferId: string): void;
       pdfWindowReady(): void;
-      ReceivePageNumber(filename: string, pageNumber: number): Promise<null>;
+      ReceiveDocumentState(
+        filename: string,
+        pageNumber: number,
+        zoomLevel?: string,
+      ): Promise<null>;
       RecordClosedTab(file: OpenedFile): Promise<null>;
       RemoveRecentlyClosedTab(filename: string): Promise<null>;
       restoreRecentlyClosedTab(id: string): null;
@@ -277,19 +281,27 @@ async function nightPDF() {
     "file-open",
     async (
       _e: Event,
-      msg: string | [string | string[], number | number[]] | [string],
+      msg:
+        | string
+        | [string]
+        | [string | string[], number | number[]]
+        | [string | string[], number | number[], string | string[]],
       debug = false,
       transferId?: string,
     ) => {
       let page: number | number[] | null = null;
+      let zoomLevel: string | string[] | null = null;
       let files: string | string[];
       if (
         Array.isArray(msg) &&
-        msg.length === 2 &&
+        msg.length >= 2 &&
         (typeof msg[1] === "number" || Array.isArray(msg[1]))
       ) {
         page = msg[1];
         files = msg[0];
+        if (typeof msg[2] === "string" || Array.isArray(msg[2])) {
+          zoomLevel = msg[2];
+        }
       } else {
         // @ts-ignore we know this is string | string[]
         files = msg;
@@ -319,8 +331,10 @@ async function nightPDF() {
         extraBrightnessSliderElement,
         hueSliderElement,
         settings.general.DisplayThumbs,
+        settings.general.PreferOutline,
         page,
         debug,
+        zoomLevel,
       );
       if (transferId) {
         window.api.tabTransferReady(transferId);
@@ -336,7 +350,7 @@ async function nightPDF() {
       if (!tab || !filename) {
         return;
       }
-      const pageNumber = await savePageNumber(
+      const state = await saveDocumentState(
         tab.webview as webviewTag,
         filename,
       );
@@ -346,12 +360,12 @@ async function nightPDF() {
           ? file === filename
           : file.filename === filename,
       );
+      const savedState = typeof savedFile === "object" ? savedFile : undefined;
       const moved = await window.api.moveTabToWindow(
         {
           filename,
-          pageNumber:
-            pageNumber ??
-            (typeof savedFile === "object" ? savedFile.pageNumber : 0),
+          pageNumber: state?.pageNumber ?? savedState?.pageNumber ?? 0,
+          zoomLevel: state?.zoomLevel ?? savedState?.zoomLevel,
         },
         targetWindowId,
       );
@@ -370,7 +384,7 @@ async function nightPDF() {
         tabs.map((tab) => {
           const filename = tabFilePath.get(tab);
           return filename
-            ? savePageNumber(tab.webview as webviewTag, filename)
+            ? saveDocumentState(tab.webview as webviewTag, filename)
             : Promise.resolve();
         }),
       );
@@ -474,6 +488,7 @@ async function nightPDF() {
             extraBrightnessSliderElement,
             hueSliderElement,
             settings.general.DisplayThumbs,
+            settings.general.PreferOutline,
             0,
             debug,
           );
@@ -653,6 +668,7 @@ async function nightPDF() {
         extraBrightnessSliderElement,
         hueSliderElement,
         settings.general.DisplayThumbs,
+        settings.general.PreferOutline,
         null,
         false,
       );
