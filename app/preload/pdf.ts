@@ -1,5 +1,16 @@
 import { ipcRenderer, webUtils } from "electron";
 
+try {
+  const savedPreferences = localStorage.getItem("pdfjs.preferences");
+  const preferences = savedPreferences ? JSON.parse(savedPreferences) : {};
+  localStorage.setItem(
+    "pdfjs.preferences",
+    JSON.stringify({ ...preferences, ignoreDestinationZoom: true }),
+  );
+} catch (error) {
+  console.error("Unable to configure PDF destination zoom:", error);
+}
+
 window.addEventListener(
   "dragover",
   (event: DragEvent) => {
