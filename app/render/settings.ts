@@ -102,7 +102,7 @@ async function nightPDFSettings() {
     const keys = Object.keys(settings.general);
     for (key in keys) {
       const div = document.createElement("div");
-      div.classList.add("settings-item");
+      div.classList.add("settings-item", "general-setting");
       const label = document.createElement("label");
       label.htmlFor = keys[key];
       label.classList.add("setting-name");
@@ -116,7 +116,7 @@ async function nightPDFSettings() {
 
       const checkbox = document.createElement("input") as HTMLInputElement;
       checkbox.type = "checkbox";
-      checkbox.classList.add("setting-value");
+      checkbox.classList.add("setting-value", "setting-checkbox");
       checkbox.id = keys[key];
       checkbox.checked = settings.general[keys[key]];
       checkbox.addEventListener("change", () => {

@@ -16,6 +16,12 @@
     "ignore": ["app/libs/**/**"]
   },
   "files": {
-    "ignore": ["app/libs/**/**", "out/**/**", ".zed", "dist"]
+    "ignore": [
+      "app/libs/**/**",
+      "out/**/**",
+      ".zed",
+      "dist",
+      ".github/modernize/.runtime/**"
+    ]
   }
 }
