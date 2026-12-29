@@ -60,6 +60,27 @@ $bg_color: black
 	padding-top: 0.5rem
 	grid-template-columns: 8rem 0.5fr 1.5rem 0.5fr 1.5rem
 	grid-auto-flow: column
+	&.general-setting
+		grid-template-columns: minmax(0, 1fr) auto
+		column-gap: 1rem
+		align-items: center
+		min-height: 2.5rem
+		margin-top: 0
+		padding: 0.75rem 0
+		border-bottom: 1px solid #383838
+		.setting-name
+			grid-column: 1
+			line-height: 1.4
+		.setting-checkbox
+			grid-column: 2
+			display: block
+			width: 1.125rem
+			height: 1.125rem
+			min-width: 1.125rem
+			margin: 0
+			padding: 0
+			background-color: transparent
+			accent-color: #9dbb9c
 .setting-name
 	display: grid
 	grid-column: 1
