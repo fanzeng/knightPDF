@@ -37,22 +37,35 @@ async function openFile(
     // biome-ignore lint: ensure files is an array to use a for loop
     files = [files];
   }
+  const filesToOpen: (string | File)[] = [];
   for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    const path = typeof file === "string" ? file : file.path;
-    const resolved_file = await window.api.ResolvePath(path);
-    const title = await window.api.getFileName(path);
-    // check if file is already open
-    let fileAlreadyOpen = false;
-    tabGroup?.eachTab((tab) => {
-      if (tabFilePath.get(tab) === resolved_file) {
-        fileAlreadyOpen = true;
-        console.info("file already open");
-        tab.activate();
-        focusTab(tab);
-      }
-    });
+    filesToOpen.push(files[i]);
+  }
+  const resolvedFiles = await Promise.all(
+    filesToOpen.map(async (file) => {
+      const path = typeof file === "string" ? file : file.path;
+      const [resolved_file, title] = await Promise.all([
+        window.api.ResolvePath(path),
+        window.api.getFileName(path),
+      ]);
+      return { resolved_file, title };
+    }),
+  );
+  const tabsByPath = new Map<string, Tab>();
+  tabGroup?.eachTab((tab) => {
+    const filename = tabFilePath.get(tab);
+    if (filename) {
+      tabsByPath.set(filename, tab);
+    }
+  });
+  let tabToActivate: Tab | undefined;
 
+  for (const [i, { resolved_file, title }] of resolvedFiles.entries()) {
+    const existingTab = tabsByPath.get(resolved_file);
+    if (existingTab) {
+      tabToActivate = existingTab;
+      continue;
+    }
     let pageArg = "";
     const pageNumber = Array.isArray(page)
       ? page[i] ?? 0
@@ -63,7 +76,7 @@ async function openFile(
     if (typeof pageToRestore === "number" && pageToRestore > 0) {
       pageArg = `page=${pageToRestore}`;
     } else {
-      console.log("Cannot open to last visited pages:", file);
+      console.log("Cannot open to last visited pages:", resolved_file);
       pageArg = "";
     }
 
@@ -85,39 +98,73 @@ async function openFile(
       }
     }
 
-    if (!fileAlreadyOpen) {
-      openedFilesToPersist.push({
-        filename: resolved_file,
-        pageNumber,
-        ...(zoomToRestore ? { zoomLevel: zoomToRestore } : {}),
-      });
-      const entry = {
-        title: `\u202A${title}\u202A`,
-        active: true,
-        src: "",
-        ready: (tab: Tab) => {
-          console.info("tab loaded");
-          tabFilePath.set(tab, resolved_file);
-          tab.element.classList.add("document-tab");
-          headerElement.style.visibility = "visible";
-          appContainerElement.style.display = "block";
-          splashElement.style.display = "none";
-          window.api.togglePrinting(true);
-          setupTab(tab, tabCssKey, resolved_file, debug);
+    openedFilesToPersist.push({
+      filename: resolved_file,
+      pageNumber,
+      ...(zoomToRestore ? { zoomLevel: zoomToRestore } : {}),
+    });
+    const viewerSource = pageArg
+      ? `libs/pdfjs/web/viewer.html?file=${encodeURIComponent(
+          resolved_file,
+        )}#${pageArg}`
+      : `libs/pdfjs/web/viewer.html?file=${encodeURIComponent(resolved_file)}`;
+    const viewerUrl = new URL(viewerSource, window.location.href).href;
+    const entry = {
+      title: `\u202A${title}\u202A`,
+      active: false,
+      src: "about:blank",
+      ready: (tab: Tab) => {
+        console.info("tab loaded");
+        tabFilePath.set(tab, resolved_file);
+        tab.element.classList.add("document-tab");
+        headerElement.style.visibility = "visible";
+        appContainerElement.style.display = "block";
+        splashElement.style.display = "none";
+        window.api.togglePrinting(true);
+        let guestReady = false;
+        let viewerLoadRequested = false;
+        let viewerLoadStarted = false;
+        let setupRegistered = false;
+        const loadViewer = () => {
+          if (!guestReady || !viewerLoadRequested || viewerLoadStarted) {
+            return;
+          }
+          viewerLoadStarted = true;
+          if (!setupRegistered) {
+            setupRegistered = true;
+            setupTab(tab, tabCssKey, resolved_file, viewerUrl, debug);
+          }
+          void (tab.webview as webviewTag)
+            .loadURL(viewerUrl)
+            .catch((error: unknown) => {
+              viewerLoadStarted = false;
+              console.error(
+                `Unable to load PDF viewer for ${resolved_file}`,
+                error,
+              );
+            });
+        };
+        tab.once("webview-dom-ready", () => {
+          guestReady = true;
+          loadViewer();
+        });
+        tab.on("active", () => {
+          viewerLoadRequested = true;
+          loadViewer();
           focusTab(tab);
-        },
-      };
-      if (pageArg) {
-        entry.src = `libs/pdfjs/web/viewer.html?file=${encodeURIComponent(
-          resolved_file,
-        )}#${pageArg}`;
-      } else {
-        entry.src = `libs/pdfjs/web/viewer.html?file=${encodeURIComponent(
-          resolved_file,
-        )}`;
-      }
-      const tab = tabGroup?.addTab(entry);
-      const webview = tab?.webview as webviewTag;
+        });
+        tab.on("inactive", () => {
+          if (!viewerLoadStarted) {
+            viewerLoadRequested = false;
+          }
+        });
+      },
+    };
+    const tab = tabGroup?.addTab(entry);
+    const webview = tab?.webview as webviewTag;
+    if (tab) {
+      tabsByPath.set(resolved_file, tab);
+      tabToActivate = tab;
       tabFilePath.set(tab, resolved_file);
       tab.element.addEventListener("contextmenu", (event: MouseEvent) => {
         event.preventDefault();
@@ -143,20 +190,13 @@ async function openFile(
           const state = await saveDocumentState(
             tab.webview as webviewTag,
             tabFile,
+            false,
           );
-          await window.api.RecordClosedTab({
+          await window.api.CloseTab({
             filename: tabFile,
             pageNumber: state?.pageNumber ?? 0,
             zoomLevel: state?.zoomLevel,
           });
-          const openedFiles = await window.api.GetOpenedFiles();
-          await window.api.SetOpenedFiles(
-            openedFiles.filter((file) =>
-              typeof file === "string"
-                ? file !== tabFile
-                : file.filename !== tabFile,
-            ),
-          );
         }
         tabFilePath.delete(tab);
         tabGroup?.tabs.length;
@@ -169,6 +209,7 @@ async function openFile(
       });
     }
   }
+  tabToActivate?.activate();
   if (openedFilesToPersist.length > 0) {
     const currentFiles = await window.api.GetOpenedFiles();
     const filesByPath = new Map(

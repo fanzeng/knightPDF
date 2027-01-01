@@ -66,10 +66,32 @@ function setupTab(
   tab: Tab,
   tabCssKey: Map<Tab, string>,
   filename: string,
+  viewerUrl: string,
   debug = false,
 ) {
-  tab.once("webview-dom-ready", () => {
-    const content = tab.webview;
+  const viewerPath = new URL(viewerUrl).pathname;
+  let configuredForViewer = false;
+  let saveStateTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleStateSave = (event: Event) => {
+    const webview = event.target as webviewTag;
+    if (saveStateTimer) {
+      clearTimeout(saveStateTimer);
+    }
+    saveStateTimer = setTimeout(() => {
+      saveStateTimer = undefined;
+      void saveDocumentState(webview, filename);
+    }, 400);
+  };
+
+  tab.on("webview-dom-ready", () => {
+    const content = tab.webview as webviewTag;
+    if (
+      configuredForViewer ||
+      new URL(content.getURL()).pathname !== viewerPath
+    ) {
+      return;
+    }
+    configuredForViewer = true;
     if (debug) {
       // @ts-ignore
       content?.openDevTools();
@@ -119,15 +141,18 @@ function setupTab(
       .then((key: string) => {
         console.info("inserted style", key);
         content.addEventListener("blur", (e: FocusEvent) => {
-          updatePageNumber(e, filename);
+          scheduleStateSave(e);
         });
         content.addEventListener("mouseleave", (e: Event) => {
-          updatePageNumber(e, filename);
+          scheduleStateSave(e);
         });
         focusTab(tab);
       });
   });
   tab.on("close", (tab: Tab) => {
+    if (saveStateTimer) {
+      clearTimeout(saveStateTimer);
+    }
     const key = tabCssKey.get(tab);
     if (key) {
       tabCssKey.delete(tab);
@@ -439,13 +464,10 @@ const getPageNumberFromHistory = (e: FocusEvent) => {
   }
 };
 
-const updatePageNumber = (e: Event, filename: string) => {
-  return saveDocumentState(e.target as webviewTag, filename);
-};
-
 const saveDocumentState = async (
   webview: webviewTag,
   filename: string,
+  persist = true,
 ): Promise<{ pageNumber: number; zoomLevel?: string } | null> => {
   if (!webview) {
     return null;
@@ -467,7 +489,9 @@ const saveDocumentState = async (
       return null;
     }
     if (filename.length > 0) {
-      await window.api.ReceiveDocumentState(filename, pageNumber, zoomLevel);
+      if (persist) {
+        await window.api.ReceiveDocumentState(filename, pageNumber, zoomLevel);
+      }
       return zoomLevel ? { pageNumber, zoomLevel } : { pageNumber };
     }
     return null;

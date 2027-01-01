@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Missing saved PDFs - knightPDF</title>
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self';" />
+    <style>
+      body {
+        box-sizing: border-box;
+        color: #e8e8e8;
+        background: #202124;
+        font-family: sans-serif;
+        margin: 0;
+        padding: 24px;
+      }
+
+      main {
+        display: flex;
+        flex-direction: column;
+        height: calc(100vh - 48px);
+        gap: 16px;
+      }
+
+      h1,
+      p {
+        margin: 0;
+      }
+
+      p {
+        line-height: 1.45;
+      }
+
+      ul {
+        border: 1px solid #555;
+        flex: 1;
+        list-style: none;
+        margin: 0;
+        overflow-y: auto;
+        padding: 0;
+      }
+
+      li {
+        border-bottom: 1px solid #444;
+      }
+
+      li:last-child {
+        border-bottom: 0;
+      }
+
+      label {
+        align-items: flex-start;
+        cursor: pointer;
+        display: flex;
+        gap: 10px;
+        overflow-wrap: anywhere;
+        padding: 10px;
+      }
+
+      input {
+        flex: none;
+        margin-top: 2px;
+      }
+
+      footer {
+        display: flex;
+        gap: 10px;
+        justify-content: flex-end;
+      }
+
+      button {
+        min-height: 36px;
+        padding: 0 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Some saved PDFs are missing</h1>
+      <p>
+        Select saved entries to remove from your open sessions. This only
+        changes NightPDF's saved sessions; it will not delete files. If a drive
+        is temporarily unavailable, keep its entries for now.
+      </p>
+      <ul id="missing-files-list"></ul>
+      <footer>
+        <button id="keep-files" type="button">Keep all and continue</button>
+        <button id="remove-files" type="button" disabled>
+          Remove selected
+        </button>
+      </footer>
+    </main>
+    <script type="module" src="./render/missing-files.js"></script>
+  </body>
+</html>

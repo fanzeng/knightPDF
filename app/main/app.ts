@@ -59,6 +59,12 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 
+type FileOpenMessage =
+  | string
+  | string[]
+  | [string | string[], number | number[]]
+  | [string | string[], number | number[], string | string[]];
+
 // Workaround if the schema is invalid
 // see: https://github.com/sindresorhus/electron-store/issues/116#issuecomment-816515814
 const makeStore = (
@@ -88,7 +94,9 @@ const store = makeStore({
 let wins: BrowserWindow[] = [];
 const readyPDFWindows = new Set<number>();
 const pendingFileOpens = new Map<number, string[]>();
+const pendingInitialFileOpens = new Map<number, FileOpenMessage>();
 const pendingSecondInstanceFiles: string[][] = [];
+let startupRestorePending = true;
 let updaterCheckStarted = false;
 const windowSessionIds = new Map<number, string>();
 const closeApprovals = new Set<number>();
@@ -106,6 +114,7 @@ log.transports.file.level = "debug";
 
 const NOTIFICATION_TITLE = "Trans rights";
 const NOTIFICATION_BODY = "Trans rights are human rights 🏳️‍⚧️";
+const missingOpenedFiles = new Set<string>();
 
 //in the future this can be use for migrations
 const store_version = store.get("version");
@@ -173,18 +182,28 @@ function normalizeZoomLevel(zoomLevel: unknown): string | undefined {
   return undefined;
 }
 
-function normalizeOpenedFiles(files: (OpenedFile | string)[]): OpenedFile[] {
+function normalizeOpenedFiles(
+  files: (OpenedFile | string)[],
+  missingFiles?: Set<string>,
+  checkFilesystem = true,
+): OpenedFile[] {
   const normalized = new Map<string, OpenedFile>();
   for (const file of files) {
     const filename = normalizeFilename(
       typeof file === "string" ? file : file.filename,
     );
-    try {
-      if (statSync(filename, { throwIfNoEntry: false })?.isDirectory()) {
-        continue;
+    if (checkFilesystem) {
+      try {
+        const fileInfo = statSync(filename, { throwIfNoEntry: false });
+        if (fileInfo?.isDirectory()) {
+          continue;
+        }
+        if (!fileInfo) {
+          missingFiles?.add(filename);
+        }
+      } catch (error) {
+        log.debug("Unable to inspect document path", error);
       }
-    } catch (error) {
-      log.debug("Unable to inspect document path", error);
     }
     const zoomLevel =
       typeof file === "string" ? undefined : normalizeZoomLevel(file.zoomLevel);
@@ -197,21 +216,15 @@ function normalizeOpenedFiles(files: (OpenedFile | string)[]): OpenedFile[] {
   return [...normalized.values()];
 }
 
-for (const key of ["openedGroups", "recentlyClosedWindows"] as const) {
-  const groups = store.get(key);
-  const documentGroups = groups
-    .map((group) => ({ ...group, files: normalizeOpenedFiles(group.files) }))
-    .filter((group) => group.files.length > 0);
-  if (JSON.stringify(groups) !== JSON.stringify(documentGroups)) {
-    store.set(key, documentGroups);
-  }
-}
-const closedTabs = store.get("recentlyClosedTabs");
-const documentTabs = closedTabs.filter(
-  (file) => normalizeOpenedFiles([file]).length > 0,
-);
-if (documentTabs.length !== closedTabs.length) {
-  store.set("recentlyClosedTabs", documentTabs);
+const openedGroups = store.get("openedGroups");
+const documentGroups = openedGroups
+  .map((group) => ({
+    ...group,
+    files: normalizeOpenedFiles(group.files, missingOpenedFiles),
+  }))
+  .filter((group) => group.files.length > 0);
+if (JSON.stringify(openedGroups) !== JSON.stringify(documentGroups)) {
+  store.set("openedGroups", documentGroups);
 }
 
 function getOpenedGroupFiles(sessionId: string): OpenedFile[] {
@@ -226,9 +239,12 @@ function setOpenedGroupFiles(
   files: (OpenedFile | string)[],
 ) {
   const groups: OpenedWindow[] = store.get("openedGroups");
-  const normalized = normalizeOpenedFiles(files);
+  const normalized = normalizeOpenedFiles(files, undefined, false);
   const groupIndex = groups.findIndex((group) => group.id === sessionId);
   if (normalized.length === 0) {
+    if (groupIndex === -1) {
+      return;
+    }
     store.set(
       "openedGroups",
       groups.filter((group) => group.id !== sessionId),
@@ -239,9 +255,50 @@ function setOpenedGroupFiles(
       { id: sessionId, files: normalized },
     ]);
   } else {
+    if (
+      JSON.stringify(groups[groupIndex].files) === JSON.stringify(normalized)
+    ) {
+      return;
+    }
     groups[groupIndex].files = normalized;
     store.set("openedGroups", groups);
   }
+}
+
+function closeTabInStore(sessionId: string, file: OpenedFile) {
+  const filename = normalizeFilename(file.filename);
+  const groups = store.get("openedGroups");
+  const savedFile = getOpenedGroupFiles(sessionId).find(
+    (openedFile) => openedFile.filename === filename,
+  );
+  const closedFile = {
+    filename,
+    pageNumber:
+      Number.isFinite(file.pageNumber) && file.pageNumber > 0
+        ? file.pageNumber
+        : savedFile?.pageNumber ?? 0,
+    zoomLevel: normalizeZoomLevel(file.zoomLevel) ?? savedFile?.zoomLevel,
+    id: randomUUID(),
+  };
+  const remainingFiles = normalizeOpenedFiles(
+    getOpenedGroupFiles(sessionId).filter(
+      (openedFile) => openedFile.filename !== filename,
+    ),
+    undefined,
+    false,
+  );
+  const openedGroups =
+    remainingFiles.length === 0
+      ? groups.filter((group) => group.id !== sessionId)
+      : groups.map((group) =>
+          group.id === sessionId ? { ...group, files: remainingFiles } : group,
+        );
+  const recentlyClosedTabs = [
+    closedFile,
+    ...store.get("recentlyClosedTabs"),
+  ].slice(0, MAX_RECENTLY_CLOSED);
+  store.set({ openedGroups, recentlyClosedTabs });
+  refreshRecentlyClosedMenus();
 }
 
 function appendOpenedFiles(win: BrowserWindow, filenames: string[]) {
@@ -266,6 +323,67 @@ function getActivePDFWindow(): BrowserWindow | undefined {
     return focusedWin;
   }
   return wins.find((win) => !win.isDestroyed());
+}
+
+function promptToRemoveMissingFiles(filenames: string[]): Promise<string[]> {
+  return new Promise((resolvePromise) => {
+    const win = new BrowserWindow({
+      width: 720,
+      height: 560,
+      minWidth: 520,
+      minHeight: 360,
+      title: "Missing saved PDFs",
+      icon: join(__dirname, "../assets/icon.png"),
+      show: false,
+      webPreferences: {
+        preload: resolve(join(__dirname, "../preload/preload.js")),
+        contextIsolation: true,
+      },
+    });
+    let completed = false;
+
+    const complete = (selectedFiles: string[]) => {
+      if (completed) {
+        return;
+      }
+      completed = true;
+      ipcMain.removeHandler("GetMissingFiles");
+      ipcMain.removeHandler("ResolveMissingFiles");
+      resolvePromise(selectedFiles);
+      if (!win.isDestroyed()) {
+        win.close();
+      }
+    };
+
+    ipcMain.handle("GetMissingFiles", (event) => {
+      if (event.sender !== win.webContents) {
+        throw new Error("Only the missing-files window can read its file list");
+      }
+      return filenames;
+    });
+    ipcMain.handle("ResolveMissingFiles", (event, selection: unknown): null => {
+      if (event.sender !== win.webContents) {
+        throw new Error("Only the missing-files window can resolve its list");
+      }
+      const selectedFiles = Array.isArray(selection)
+        ? selection.filter(
+            (filename): filename is string =>
+              typeof filename === "string" && filenames.includes(filename),
+          )
+        : [];
+      complete(selectedFiles);
+      return null;
+    });
+    win.once("closed", () => complete([]));
+    win.removeMenu();
+    win
+      .loadFile(join(__dirname, "../missing-files.html"))
+      .then(() => win.show())
+      .catch((error: unknown) => {
+        log.error("Unable to show missing-files prompt", error);
+        complete([]);
+      });
+  });
 }
 
 function openFilesInConfiguredWindow(
@@ -301,23 +419,8 @@ function openFilesInConfiguredWindow(
   }
 }
 
-function rememberClosedTab(file: OpenedFile) {
-  store.set(
-    "recentlyClosedTabs",
-    [
-      {
-        ...file,
-        id: randomUUID(),
-        filename: normalizeFilename(file.filename),
-      },
-      ...store.get("recentlyClosedTabs"),
-    ].slice(0, MAX_RECENTLY_CLOSED),
-  );
-  refreshRecentlyClosedMenus();
-}
-
 function rememberClosedWindow(files: OpenedFile[]) {
-  const documentFiles = normalizeOpenedFiles(files);
+  const documentFiles = normalizeOpenedFiles(files, undefined, false);
   if (documentFiles.length === 0) {
     return;
   }
@@ -431,19 +534,24 @@ function reopenRecentlyClosedTab(id: string) {
   }
   const [selectedTab] = closedTabs.splice(index, 1);
   store.set("recentlyClosedTabs", closedTabs);
+  const [file] = normalizeOpenedFiles([selectedTab]);
+  if (!file) {
+    refreshRecentlyClosedMenus();
+    return;
+  }
   const targetWin = getActivePDFWindow();
   if (targetWin) {
     targetWin.webContents.send("file-open", [
-      selectedTab.filename,
-      selectedTab.pageNumber,
-      selectedTab.zoomLevel ?? "",
+      file.filename,
+      file.pageNumber,
+      file.zoomLevel ?? "",
     ]);
   } else {
     createWindow(
-      selectedTab.filename,
-      selectedTab.pageNumber,
+      file.filename,
+      file.pageNumber,
       randomUUID(),
-      selectedTab.zoomLevel ?? null,
+      file.zoomLevel ?? null,
     );
   }
   refreshRecentlyClosedMenus();
@@ -459,11 +567,16 @@ function reopenRecentlyClosedWindow(id: string) {
   }
   const [selectedWindow] = closedWindows.splice(index, 1);
   store.set("recentlyClosedWindows", closedWindows);
+  const files = normalizeOpenedFiles(selectedWindow.files);
+  if (files.length === 0) {
+    refreshRecentlyClosedMenus();
+    return;
+  }
   createWindow(
-    selectedWindow.files.map((file) => file.filename),
-    selectedWindow.files.map((file) => file.pageNumber),
+    files.map((file) => file.filename),
+    files.map((file) => file.pageNumber),
     randomUUID(),
-    selectedWindow.files.map((file) => file.zoomLevel ?? ""),
+    files.map((file) => file.zoomLevel ?? ""),
   );
   refreshRecentlyClosedMenus();
 }
@@ -600,6 +713,9 @@ function createWindow(
   windowSessionIds.set(win.webContents.id, sessionId);
   if (filename) {
     const filenames = Array.isArray(filename) ? filename : [filename];
+    const initialFileOpen: FileOpenMessage =
+      page || zoomLevel ? [filename, page ?? 0, zoomLevel ?? ""] : filenames;
+    pendingInitialFileOpens.set(win.webContents.id, initialFileOpen);
     const files = filenames.map((path, index) => {
       const restoredZoom = Array.isArray(zoomLevel)
         ? zoomLevel[index]
@@ -669,6 +785,7 @@ function createWindow(
     windowSessionIds.delete(webContentsId);
     readyPDFWindows.delete(webContentsId);
     pendingFileOpens.delete(webContentsId);
+    pendingInitialFileOpens.delete(webContentsId);
     closeApprovals.delete(webContentsId);
     closeWaiters.delete(webContentsId);
     const timeout = closeTimeouts.get(webContentsId);
@@ -684,22 +801,7 @@ function createWindow(
     if (DEBUG) {
       win.webContents.openDevTools();
     }
-    if (filename) {
-      if (page || zoomLevel) {
-        win.webContents.send("file-open", [
-          filename,
-          page ?? 0,
-          zoomLevel ?? "",
-        ]);
-      } else {
-        // biome-ignore lint: don't double wrap array
-        filename = Array.isArray(filename) ? filename : [filename];
-        win.webContents.send("file-open", filename);
-      }
-      win.show();
-    } else {
-      win.show();
-    }
+    win.show();
     if (filename && store.store.general.MaximizeOnOpen) {
       win.maximize();
     }
@@ -780,6 +882,42 @@ function createWindow(
         }
       },
     );
+    ipcMain.handle(
+      "SaveWindowState",
+      (
+        event: IpcMainInvokeEvent,
+        files: {
+          filename: string;
+          pageNumber?: number;
+          zoomLevel?: string;
+        }[],
+      ) => {
+        const sessionId = windowSessionIds.get(event.sender.id);
+        if (!sessionId) {
+          return;
+        }
+        const savedFiles = new Map(
+          getOpenedGroupFiles(sessionId).map((file) => [file.filename, file]),
+        );
+        const updatedFiles = files.map((file) => {
+          const filename = normalizeFilename(file.filename);
+          const savedFile = savedFiles.get(filename);
+          const zoomLevel =
+            normalizeZoomLevel(file.zoomLevel) ?? savedFile?.zoomLevel;
+          return {
+            filename,
+            pageNumber:
+              file.pageNumber !== undefined &&
+              Number.isFinite(file.pageNumber) &&
+              file.pageNumber > 0
+                ? file.pageNumber
+                : savedFile?.pageNumber ?? 0,
+            ...(zoomLevel ? { zoomLevel } : {}),
+          };
+        });
+        setOpenedGroupFiles(sessionId, updatedFiles);
+      },
+    );
     ipcMain.handle("GetOpenedFiles", (event: IpcMainInvokeEvent) => {
       const sessionId = windowSessionIds.get(event.sender.id);
       return sessionId ? getOpenedGroupFiles(sessionId) : [];
@@ -787,6 +925,11 @@ function createWindow(
     ipcMain.on("pdf-window-ready", (event) => {
       if (windowSessionIds.has(event.sender.id)) {
         readyPDFWindows.add(event.sender.id);
+        const initialFileOpen = pendingInitialFileOpens.get(event.sender.id);
+        if (initialFileOpen) {
+          event.sender.send("file-open", initialFileOpen);
+          pendingInitialFileOpens.delete(event.sender.id);
+        }
         const filenames = pendingFileOpens.get(event.sender.id);
         if (filenames) {
           event.sender.send("file-open", filenames);
@@ -925,7 +1068,18 @@ function createWindow(
         }
         const normalizedFilename = normalizeFilename(filename);
         const normalizedZoom = normalizeZoomLevel(zoomLevel);
-        const files = getOpenedGroupFiles(sessionId).map((file) =>
+        const openedFiles = getOpenedGroupFiles(sessionId);
+        const savedFile = openedFiles.find(
+          (file) => file.filename === normalizedFilename,
+        );
+        if (
+          !savedFile ||
+          (savedFile.pageNumber === pageNumber &&
+            (!normalizedZoom || savedFile.zoomLevel === normalizedZoom))
+        ) {
+          return;
+        }
+        const files = openedFiles.map((file) =>
           file.filename === normalizedFilename
             ? {
                 ...file,
@@ -938,23 +1092,12 @@ function createWindow(
       },
     );
     ipcMain.handle(
-      "RecordClosedTab",
+      "CloseTab",
       (event: IpcMainInvokeEvent, file: OpenedFile) => {
-        const filename = normalizeFilename(file.filename);
         const sessionId = windowSessionIds.get(event.sender.id);
-        const savedFile = sessionId
-          ? getOpenedGroupFiles(sessionId).find(
-              (openedFile) => openedFile.filename === filename,
-            )
-          : undefined;
-        rememberClosedTab({
-          filename,
-          pageNumber:
-            Number.isFinite(file.pageNumber) && file.pageNumber > 0
-              ? file.pageNumber
-              : savedFile?.pageNumber ?? 0,
-          zoomLevel: normalizeZoomLevel(file.zoomLevel) ?? savedFile?.zoomLevel,
-        });
+        if (sessionId) {
+          closeTabInStore(sessionId, file);
+        }
       },
     );
     ipcMain.handle(
@@ -1100,7 +1243,7 @@ if (gotSingleInstanceLock) {
     if (filenames.length === 0) {
       return;
     }
-    if (app.isReady()) {
+    if (app.isReady() && !startupRestorePending) {
       openFilesInConfiguredWindow(filenames);
     } else {
       pendingSecondInstanceFiles.push(filenames);
@@ -1108,7 +1251,7 @@ if (gotSingleInstanceLock) {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) {
     return;
   }
@@ -1142,6 +1285,26 @@ app.whenReady().then(() => {
       createWindow(filenames);
     }
   } else {
+    if (missingOpenedFiles.size > 0) {
+      const selectedFiles = await promptToRemoveMissingFiles([
+        ...missingOpenedFiles,
+      ]);
+      if (selectedFiles.length > 0) {
+        const filesToRemove = new Set(selectedFiles);
+        store.set(
+          "openedGroups",
+          store
+            .get("openedGroups")
+            .map((group) => ({
+              ...group,
+              files: group.files.filter(
+                (file) => !filesToRemove.has(file.filename),
+              ),
+            }))
+            .filter((group) => group.files.length > 0),
+        );
+      }
+    }
     const groups = store.get("openedGroups").filter((group) => {
       return group.files.length > 0;
     });
@@ -1158,6 +1321,7 @@ app.whenReady().then(() => {
       createWindow();
     }
   }
+  startupRestorePending = false;
   for (const filenames of pendingSecondInstanceFiles.splice(0)) {
     openFilesInConfiguredWindow(filenames);
   }
