@@ -54,6 +54,11 @@ import {
 import { createMenu } from "./menutemplate";
 import process from "node:process";
 
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
 // Workaround if the schema is invalid
 // see: https://github.com/sindresorhus/electron-store/issues/116#issuecomment-816515814
 const makeStore = (
@@ -82,6 +87,8 @@ const store = makeStore({
 
 let wins: BrowserWindow[] = [];
 const readyPDFWindows = new Set<number>();
+const pendingFileOpens = new Map<number, string[]>();
+const pendingSecondInstanceFiles: string[][] = [];
 let updaterCheckStarted = false;
 const windowSessionIds = new Map<number, string>();
 const closeApprovals = new Set<number>();
@@ -259,6 +266,39 @@ function getActivePDFWindow(): BrowserWindow | undefined {
     return focusedWin;
   }
   return wins.find((win) => !win.isDestroyed());
+}
+
+function openFilesInConfiguredWindow(
+  filenames: string[],
+  openInNewWindow = store.get("general").MultiWindow,
+) {
+  if (filenames.length === 0) {
+    return;
+  }
+  if (openInNewWindow) {
+    createWindow(filenames);
+    return;
+  }
+
+  const targetWin = getActivePDFWindow();
+  if (!targetWin) {
+    createWindow(filenames);
+    return;
+  }
+  const webContentsId = targetWin.webContents.id;
+  appendOpenedFiles(targetWin, filenames);
+  if (readyPDFWindows.has(webContentsId)) {
+    targetWin.webContents.send("file-open", filenames);
+  } else {
+    pendingFileOpens.set(webContentsId, [
+      ...(pendingFileOpens.get(webContentsId) ?? []),
+      ...filenames,
+    ]);
+  }
+  targetWin.focus();
+  if (store.store.general.MaximizeOnOpen) {
+    targetWin.maximize();
+  }
 }
 
 function rememberClosedTab(file: OpenedFile) {
@@ -628,6 +668,7 @@ function createWindow(
     wins = wins.filter((openWin) => openWin !== win && !openWin.isDestroyed());
     windowSessionIds.delete(webContentsId);
     readyPDFWindows.delete(webContentsId);
+    pendingFileOpens.delete(webContentsId);
     closeApprovals.delete(webContentsId);
     closeWaiters.delete(webContentsId);
     const timeout = closeTimeouts.get(webContentsId);
@@ -746,6 +787,11 @@ function createWindow(
     ipcMain.on("pdf-window-ready", (event) => {
       if (windowSessionIds.has(event.sender.id)) {
         readyPDFWindows.add(event.sender.id);
+        const filenames = pendingFileOpens.get(event.sender.id);
+        if (filenames) {
+          event.sender.send("file-open", filenames);
+          pendingFileOpens.delete(event.sender.id);
+        }
       }
     });
     ipcMain.on("show-tab-menu", (event, tabId: number, filename: string) => {
@@ -953,20 +999,7 @@ function createWindow(
     dialogPromise.then((dialogReturn: OpenDialogReturnValue) => {
       const filenames = dialogReturn.filePaths;
       if (filenames && filenames.length > 0) {
-        if (openInNewWindow) {
-          createWindow(filenames);
-        } else {
-          const targetWin = getActivePDFWindow();
-          if (targetWin) {
-            targetWin.webContents.send("file-open", filenames);
-            appendOpenedFiles(targetWin, filenames);
-            if (store.store.general.MaximizeOnOpen) {
-              targetWin.maximize();
-            }
-          } else {
-            createWindow(filenames);
-          }
-        }
+        openFilesInConfiguredWindow(filenames, openInNewWindow);
       }
     });
   };
@@ -1053,23 +1086,32 @@ if (pdf.length > 0) {
 app.on("open-file", (e: Event, path: string) => {
   e.preventDefault();
   if (app.isReady()) {
-    if (store.get("general").MultiWindow) {
-      createWindow(path);
-    } else {
-      const targetWin = getActivePDFWindow();
-      if (targetWin) {
-        targetWin.webContents.send("file-open", [path]);
-        appendOpenedFiles(targetWin, [path]);
-      } else {
-        createWindow(path);
-      }
-    }
+    openFilesInConfiguredWindow([path]);
   } else {
     fileToOpen = resolve(path);
   }
 });
 
+if (gotSingleInstanceLock) {
+  app.on("second-instance", (_event, commandLine) => {
+    const filenames = commandLine.filter((argument) =>
+      /\.pdf$/i.test(argument),
+    );
+    if (filenames.length === 0) {
+      return;
+    }
+    if (app.isReady()) {
+      openFilesInConfiguredWindow(filenames);
+    } else {
+      pendingSecondInstanceFiles.push(filenames);
+    }
+  });
+}
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) {
+    return;
+  }
   const keybinds: KeybindsHelper = new KeybindsHelper(
     store.get("keybinds") as Record<string, Keybinds>,
     process.platform,
@@ -1115,6 +1157,9 @@ app.whenReady().then(() => {
     } else {
       createWindow();
     }
+  }
+  for (const filenames of pendingSecondInstanceFiles.splice(0)) {
+    openFilesInConfiguredWindow(filenames);
   }
 
   if (process.env.EASTER_EGG) {
