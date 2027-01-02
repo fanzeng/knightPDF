@@ -46,12 +46,26 @@ contextBridge.exposeInMainWorld("api", {
     return ipcRenderer.invoke("GetSettings");
   },
 
+  GetMissingFiles: () => {
+    return ipcRenderer.invoke("GetMissingFiles");
+  },
+
+  ResolveMissingFiles: (filenames: string[]) => {
+    return ipcRenderer.invoke("ResolveMissingFiles", filenames);
+  },
+
   SetFilterPreferences: (filterPreferences: FilterPreferences) => {
     return ipcRenderer.invoke("SetFilterPreferences", filterPreferences);
   },
 
   SetOpenedFiles: (openedFiles: (OpenedFile | string)[]) => {
     return ipcRenderer.invoke("SetOpenedFiles", openedFiles);
+  },
+
+  SaveWindowState: (
+    files: { filename: string; pageNumber?: number; zoomLevel?: string }[],
+  ) => {
+    return ipcRenderer.invoke("SaveWindowState", files);
   },
 
   GetOpenedFiles: () => {
@@ -87,8 +101,8 @@ contextBridge.exposeInMainWorld("api", {
     );
   },
 
-  RecordClosedTab: (file: OpenedFile) => {
-    return ipcRenderer.invoke("RecordClosedTab", file);
+  CloseTab: (file: OpenedFile) => {
+    return ipcRenderer.invoke("CloseTab", file);
   },
 
   RemoveRecentlyClosedTab: (filename: string) => {

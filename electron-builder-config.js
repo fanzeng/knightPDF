@@ -1,6 +1,25 @@
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const builder = require("electron-builder");
 const { flipFuses, FuseVersion, FuseV1Options } = require("@electron/fuses");
+
+const linuxTargets = [
+  { target: "AppImage", arch: ["x64", "arm64"] },
+  { target: "deb", arch: ["x64", "arm64"] },
+];
+if (process.platform === "linux") {
+  const rpmBuildCheck = spawnSync("rpmbuild", ["--version"], {
+    stdio: "ignore",
+  });
+  if (rpmBuildCheck.error && rpmBuildCheck.error.code !== "ENOENT") {
+    throw rpmBuildCheck.error;
+  }
+  if (rpmBuildCheck.status === 0) {
+    linuxTargets.push({ target: "rpm", arch: ["x64", "arm64"] });
+  } else {
+    console.info("Skipping RPM target because rpmbuild is unavailable.");
+  }
+}
 
 /** @type electron-builder.Configuration */
 const config = {
@@ -65,11 +84,7 @@ const config = {
     },
     synopsis: "Dark Mode PDF reader",
     publish: ["github"],
-    target: [
-      { target: "AppImage", arch: ["x64", "arm64"] },
-      { target: "deb", arch: ["x64", "arm64"] },
-      { target: "rpm", arch: ["x64", "arm64"] },
-    ],
+    target: linuxTargets,
     mimeTypes: [
       "application/pdf",
       "application/x-pdf", // deprecated mime type

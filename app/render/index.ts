@@ -47,6 +47,9 @@ declare global {
       ResolvePath(arg0: string): Promise<string>;
       SetBind(key: string, value: Keybinds): Promise<null>;
       SetOpenedFiles(openedFiles: (OpenedFile | string)[]): Promise<null>;
+      SaveWindowState(
+        files: { filename: string; pageNumber?: number; zoomLevel?: string }[],
+      ): Promise<null>;
       GetOpenedFiles(): Promise<(OpenedFile | string)[]>;
       showTabMenu(tabId: number, filename: string): void;
       moveTabToWindow(
@@ -60,11 +63,13 @@ declare global {
         pageNumber: number,
         zoomLevel?: string,
       ): Promise<null>;
-      RecordClosedTab(file: OpenedFile): Promise<null>;
+      CloseTab(file: OpenedFile): Promise<null>;
       RemoveRecentlyClosedTab(filename: string): Promise<null>;
       restoreRecentlyClosedTab(id: string): null;
       restoreRecentlyClosedWindow(id: string): null;
       GetSettings(): Promise<NightPDFSettings>;
+      GetMissingFiles(): Promise<string[]>;
+      ResolveMissingFiles(filenames: string[]): Promise<null>;
       SetFilterPreferences(filterPreferences: FilterPreferences): Promise<null>;
       SetSetting(group: string, key: string, value: unknown): Promise<null>;
       removeAllListeners(arg0: string): null;
@@ -88,6 +93,7 @@ declare global {
   }
   interface webviewTag extends HTMLElement {
     getURL(): string;
+    loadURL(url: string): Promise<void>;
     stop(): void;
     executeJavaScript(s: string): Promise<unknown>;
   }
@@ -380,25 +386,29 @@ async function nightPDF() {
   window.api.on("prepare-to-close", async () => {
     try {
       const tabs = tabGroup?.getTabs() ?? [];
-      await Promise.all(
-        tabs.map((tab) => {
+      const files: ({
+        filename: string;
+        pageNumber?: number;
+        zoomLevel?: string;
+      } | null)[] = await Promise.all(
+        tabs.map(async (tab) => {
           const filename = tabFilePath.get(tab);
-          return filename
-            ? saveDocumentState(tab.webview as webviewTag, filename)
-            : Promise.resolve();
+          if (!filename) {
+            return null;
+          }
+          const state = await saveDocumentState(
+            tab.webview as webviewTag,
+            filename,
+            false,
+          );
+          return {
+            filename,
+            pageNumber: state?.pageNumber,
+            zoomLevel: state?.zoomLevel,
+          };
         }),
       );
-      const openPaths = new Set(
-        tabs
-          .map((tab) => tabFilePath.get(tab))
-          .filter((filename): filename is string => Boolean(filename)),
-      );
-      const openedFiles = await window.api.GetOpenedFiles();
-      await window.api.SetOpenedFiles(
-        openedFiles.filter((file) =>
-          openPaths.has(typeof file === "string" ? file : file.filename),
-        ),
-      );
+      await window.api.SaveWindowState(files.filter((file) => file !== null));
     } catch (error) {
       console.error("Error preparing PDF windows to close:", error);
     } finally {
