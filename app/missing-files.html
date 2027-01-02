@@ -39,6 +39,18 @@
         padding: 0;
       }
 
+      .selection-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      #file-filter {
+        flex: 1;
+        min-width: 180px;
+        padding: 8px;
+      }
+
       li {
         border-bottom: 1px solid #444;
       }
@@ -81,6 +93,19 @@
         changes NightPDF's saved sessions; it will not delete files. If a drive
         is temporarily unavailable, keep its entries for now.
       </p>
+      <div class="selection-controls">
+        <input
+          id="file-filter"
+          type="search"
+          placeholder="Filter filenames"
+          aria-label="Filter filenames"
+        />
+        <button id="select-all" type="button">Select all</button>
+        <button id="select-matching" type="button">Select matching</button>
+        <button id="deselect-matching" type="button">
+          Deselect matching
+        </button>
+      </div>
       <ul id="missing-files-list"></ul>
       <footer>
         <button id="keep-files" type="button">Keep all and continue</button>
