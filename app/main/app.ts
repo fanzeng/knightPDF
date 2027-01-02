@@ -35,7 +35,7 @@ import type { OpenDialogOptions, OpenDialogReturnValue } from "electron";
 import { parse, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { version } from "../../package.json";
-import { autoUpdater } from "electron-updater";
+import { autoUpdater, type Logger as UpdaterLogger } from "electron-updater";
 import { readFileSync, statSync } from "node:fs";
 import localShortcut from "electron-localshortcut";
 import log from "electron-log";
@@ -115,6 +115,20 @@ log.transports.file.level = "debug";
 const NOTIFICATION_TITLE = "Trans rights";
 const NOTIFICATION_BODY = "Trans rights are human rights 🏳️‍⚧️";
 const missingOpenedFiles = new Set<string>();
+const updaterLogger: UpdaterLogger = {
+  info: (message?: unknown) => log.info(message),
+  warn: (message?: unknown) => log.warn(message),
+  error: (message?: unknown) => {
+    if (
+      typeof message === "string" &&
+      message.includes("No published versions on GitHub")
+    ) {
+      return;
+    }
+    log.error(message);
+  },
+  debug: (message: string) => log.debug(message),
+};
 
 //in the future this can be use for migrations
 const store_version = store.get("version");
@@ -701,8 +715,10 @@ function createWindow(
   if (!(linux && FLATPAK) && !updaterCheckStarted) {
     updaterCheckStarted = true;
     try {
-      autoUpdater.logger = log;
-      autoUpdater.checkForUpdatesAndNotify();
+      autoUpdater.logger = updaterLogger;
+      void autoUpdater.checkForUpdatesAndNotify().catch(() => {
+        // electron-updater emits and logs check failures before rejecting.
+      });
     } catch (e) {
       if (DEBUG) {
         log.error(e);
